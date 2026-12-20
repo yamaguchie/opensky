@@ -190,12 +190,21 @@ function createLocalApi({
             ? Math.min(Number(body.timeoutMs), 300000)
             : DEFAULT_TIMEOUT_MS;
         const suppressBarFocusGuard = body.suppressBarFocusGuard !== false;
+        const autoMode = body.autoMode !== false;
+        const autoApprove = body.autoApprove === true;
+        const targetApp =
+          typeof body.targetApp === "string" ? body.targetApp.trim() : "";
         const startedAt = Date.now();
         const waiterPromise = wait ? waitForEnd(timeoutMs) : null;
 
         try {
           await Promise.resolve(
-            handlers.run(instruction, { suppressBarFocusGuard }),
+            handlers.run(instruction, {
+              suppressBarFocusGuard,
+              autoMode,
+              autoApprove,
+              targetApp,
+            }),
           );
         } catch (err) {
           if (waiterPromise) {
@@ -267,6 +276,22 @@ function createLocalApi({
           timedOut: Boolean(result.timedOut),
           durationMs: Date.now() - startedAt,
         });
+      }
+
+      if (req.method === "POST" && pathname === "/focus") {
+        const body = await readJsonBody(req);
+        const appName = typeof body.app === "string" ? body.app.trim() : "";
+        if (!appName) {
+          return sendJson(res, 400, { ok: false, error: "app is required." });
+        }
+        if (typeof handlers.focus !== "function") {
+          return sendJson(res, 501, {
+            ok: false,
+            error: "App focus is not supported on this platform.",
+          });
+        }
+        const focused = await Promise.resolve(handlers.focus(appName));
+        return sendJson(res, 200, { ok: true, app: focused });
       }
 
       if (req.method === "POST" && pathname === "/stop") {

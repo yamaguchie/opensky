@@ -132,8 +132,41 @@ const TOOLS = [
           description: "Maximum wait time in milliseconds (default 60000).",
           default: 60000,
         },
+        targetApp: {
+          type: "string",
+          description:
+            "Optional Windows app name to launch or bring to the foreground before running (e.g., Teams, Kindle, PowerPoint). Uses Start Menu discovery and running-window focus without needing manual allowlisting.",
+        },
+        autoMode: {
+          type: "boolean",
+          description:
+            "When true (default), auto-continues transient window-focus pauses (e.g., right after launching Teams/Chrome) instead of stopping on Carry on.",
+          default: true,
+        },
+        autoApprove: {
+          type: "boolean",
+          description:
+            "When true, skips confirmation prompts for explicitly user-authorized actions (default false). Use only when the user explicitly authorized the action.",
+          default: false,
+        },
       },
       required: ["instruction"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "opensky_focus",
+    description:
+      "Launch or bring a Windows app to the foreground safely (checks running windows first, then standard apps, then Start Menu shortcuts; shells like cmd/powershell are blocked).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        app: {
+          type: "string",
+          description: "App name (e.g., Kindle, Teams, PowerPoint, Chrome).",
+        },
+      },
+      required: ["app"],
       additionalProperties: false,
     },
   },
@@ -212,8 +245,32 @@ async function callTool(name, args = {}) {
           : 60000;
       const res = await apiFetch("/run", {
         method: "POST",
-        body: { instruction, wait, timeoutMs },
+        body: {
+          instruction,
+          wait,
+          timeoutMs,
+          ...(args.targetApp ? { targetApp: String(args.targetApp) } : {}),
+          ...(args.autoMode !== undefined
+            ? { autoMode: Boolean(args.autoMode) }
+            : {}),
+          ...(args.autoApprove !== undefined
+            ? { autoApprove: Boolean(args.autoApprove) }
+            : {}),
+        },
         timeoutMs: timeoutMs + 5000,
+      });
+      const data = await res.json();
+      return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+    }
+    case "opensky_focus": {
+      const app = String(args.app || "").trim();
+      if (!app) {
+        throw new Error("app is required.");
+      }
+      const res = await apiFetch("/focus", {
+        method: "POST",
+        body: { app },
+        timeoutMs: 15000,
       });
       const data = await res.json();
       return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };

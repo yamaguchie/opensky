@@ -10,15 +10,19 @@
    - エンドポイント：
      - `GET /health`：死活確認（認証不要）
      - `GET /status`：実行状態・プロバイダ・モデル・一時停止状態・直近結果
-     - `POST /run`：`{ instruction, wait?, timeoutMs?, suppressBarFocusGuard? }`
+     - `POST /run`：`{ instruction, wait?, timeoutMs?, targetApp?, autoMode?, autoApprove?, suppressBarFocusGuard? }`
        - コマンドバーを触らず内部の `run(instruction)` を直接呼び出し、`apiRunActive` 中は `bar.isFocused()` による誤停止（`Paused. You took over.`）を抑制
+       - `autoMode`（デフォルト `true`）：アプリ起動直後などの一時的なウィンドウ遷移（`The target changed`）で自動リトライ・続行
+       - `autoApprove`（デフォルト `false`）：ユーザーが明示許可した操作のみ確認ダイアログをスキップ
+       - `targetApp`：実行前に対象 Windows アプリを自動検出して前面化
+     - `POST /focus`：`{ app }`（起動中ウィンドウ → 標準アプリ → スタートメニュー `.lnk` の順で安全に起動・前面化。`cmd` / `powershell` 等は拒否）
      - `POST /resume`：直前の一時停止リクエストを再開（`Carry on` 相当）
      - `POST /stop`：実行中セッションを即時停止
      - `GET /screenshot`：プライマリ画面の PNG スクリーンショット（`?format=base64` 対応）
 
 2. **ゼロ依存 MCP サーバー (`mcp/opensky-mcp.mjs`)**
    - 追加パッケージ不要の Node.js ESM スクリプト（stdio JSON-RPC 2.0）
-   - 公開ツール：`opensky_status` / `opensky_run` / `opensky_resume` / `opensky_stop` / `opensky_screenshot`
+   - 公開ツール：`opensky_status` / `opensky_run` / `opensky_focus` / `opensky_resume` / `opensky_stop` / `opensky_screenshot`
 
 3. **クロス PC インストール＆登録ヘルパー**
    - `scripts/install-mcp.ps1`（Windows）：既存の MCP 設定を残したまま `~/.gemini/config/mcp_config.json` に `opensky` を安全に登録

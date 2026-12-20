@@ -1,6 +1,6 @@
 const { quickCommand } = require("./languages");
 const { shortcut } = require("./shortcuts");
-const { windowsApps } = require("./windows-apps");
+const { windowsApps, isSupportedDynamicApp } = require("./windows-apps");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
 const programs = {
   calendar: ["Calendar", "outlookcal:"],
@@ -335,7 +335,10 @@ function validate(steps) {
       throw Error("Invalid text");
     if (a === "open") {
       const name = appName(s.text);
-      if (!appNames.includes(name)) throw Error("Unsupported app");
+      const dynamicOk =
+        process.platform === "win32" && isSupportedDynamicApp(name);
+      if (!appNames.includes(name) && !dynamicOk)
+        throw Error("Unsupported app");
       s.text = name;
     }
     if (a === "press") {

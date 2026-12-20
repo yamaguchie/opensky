@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createLocalApi } = require("../app/local-api");
+const { openOrFocusWindowsApp } = require("../app/windows-apps");
 
 const FAKE_PNG = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
@@ -19,6 +20,7 @@ test("local API enforces Bearer token auth and handles core routes", async () =>
   let lastInstruction = "";
   let stoppedCount = 0;
   let pendingTimer = null;
+  let lastOptions = null;
 
   const api = createLocalApi({
     userDataPath: dir,
@@ -34,8 +36,9 @@ test("local API enforces Bearer token auth and handles core routes", async () =>
         apiRunActive: busy,
         lastRequest: lastInstruction,
       }),
-      run: async (instruction) => {
+      run: async (instruction, options) => {
         lastInstruction = instruction;
+        lastOptions = options;
         busy = true;
         clearTimeout(pendingTimer);
         pendingTimer = setTimeout(() => {
@@ -43,6 +46,7 @@ test("local API enforces Bearer token auth and handles core routes", async () =>
           api.notifyEnd("done", `Completed: ${instruction}`);
         }, 20);
       },
+      focus: async (app) => `focused:${app}`,
       resume: async () => {
         if (!lastInstruction) return false;
         busy = true;
@@ -103,17 +107,35 @@ test("local API enforces Bearer token auth and handles core routes", async () =>
     });
     assert.equal(badRun.status, 400);
 
-    // Run (wait: true) waits for notifyEnd.
+    // Run (wait: true) waits for notifyEnd and forwards automation options.
     const runRes = await fetch(`${baseUrl}/run`, {
       method: "POST",
       headers: { ...auth, "Content-Type": "application/json" },
-      body: JSON.stringify({ instruction: "label Hello", wait: true }),
+      body: JSON.stringify({
+        instruction: "label Hello",
+        wait: true,
+        autoMode: true,
+        autoApprove: true,
+        targetApp: "Teams",
+      }),
     });
     assert.equal(runRes.status, 200);
     const runJson = await runRes.json();
     assert.equal(runJson.ok, true);
     assert.equal(runJson.status, "done");
     assert.equal(runJson.text, "Completed: label Hello");
+    assert.equal(lastOptions.autoMode, true);
+    assert.equal(lastOptions.autoApprove, true);
+    assert.equal(lastOptions.targetApp, "Teams");
+
+    // Focus route delegates to handlers.focus.
+    const focusRes = await fetch(`${baseUrl}/focus`, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ app: "Kindle" }),
+    });
+    assert.equal(focusRes.status, 200);
+    assert.equal((await focusRes.json()).app, "focused:Kindle");
 
     // Run (wait: false) returns 202 and concurrent /run returns 409.
     const asyncRes = await fetch(`${baseUrl}/run`, {
@@ -165,4 +187,40 @@ test("local API enforces Bearer token auth and handles core routes", async () =>
     assert.equal(fs.existsSync(infoPath), false);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("openOrFocusWindowsApp blocks shells and supports safe Start Menu discovery", async () => {
+  for (const blocked of ["powershell", "cmd", "wt", "regedit", "bash", "wsl"]) {
+    await assert.rejects(
+      openOrFocusWindowsApp(blocked, {
+        focus: async () => false,
+        scanner: () => [{ name: blocked, path: "C:\\bad.lnk" }],
+        run: assert.fail,
+      }),
+      /Unsupported app/,
+    );
+  }
+
+  let launched = null;
+  const result = await openOrFocusWindowsApp("Kindle", {
+    env: { SystemRoot: "C:\\Windows" },
+    focus: async () => false,
+    scanner: () => [
+      {
+        name: "kindle",
+        path: "C:\\Users\\demo\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Amazon\\Kindle.lnk",
+      },
+    ],
+    run: (file, args, opts) => {
+      launched = { file, args, opts };
+      const { EventEmitter } = require("node:events");
+      const child = new EventEmitter();
+      child.unref = () => {};
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    },
+  });
+  assert.equal(result, "kindle");
+  assert.equal(launched.file, "C:\\Windows\\explorer.exe");
+  assert.equal(launched.opts.shell, false);
 });

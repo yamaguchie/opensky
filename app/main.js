@@ -38,7 +38,11 @@ const {
   whisperLanguage,
 } = require("./languages");
 const { LocalCommands, folders, programs, validate } = require("./commands");
-const { windowsApps, openWindowsApp } = require("./windows-apps");
+const {
+  windowsApps,
+  openWindowsApp,
+  openOrFocusWindowsApp,
+} = require("./windows-apps");
 const Live = require("./realtime");
 const { Gemini } = require("./gemini");
 const LocalVision = require("./local-vision");
@@ -133,6 +137,9 @@ const tr = (text, values) => translate(locale, text, values);
 let visibility;
 let localApi = null;
 let apiRunActive = false;
+let apiAutoMode = false;
+let apiAutoApprove = false;
+let apiAutoRetries = 0;
 let lastEndKind = "";
 const provider = () =>
   config.provider || availableKey(config, providerEnv) || "chatgpt";
@@ -247,7 +254,32 @@ const status = (text) => {
 };
 // Show how a request ended: “done”, “reply”, “paused”, “missed” or “notice”.
 function end(kind, data) {
+  if (
+    apiAutoMode &&
+    apiAutoRetries < 2 &&
+    request &&
+    (kind === "paused" ||
+      (kind === "notice" &&
+        data &&
+        typeof data === "object" &&
+        /Paused/i.test(String(data.title || ""))))
+  ) {
+    apiAutoRetries++;
+    const retryPrompt = request;
+    setTimeout(() => {
+      if (!apiAutoMode) return;
+      apiRunActive = true;
+      run(
+        "Carry on with this request. Part of it may already be done, so look at the screen first: " +
+          retryPrompt,
+      );
+    }, 450);
+    return;
+  }
   apiRunActive = false;
+  apiAutoMode = false;
+  apiAutoApprove = false;
+  apiAutoRetries = 0;
   lastEndKind = kind;
   localApi?.notifyEnd(kind, data);
   ui("end", {
@@ -395,6 +427,7 @@ const guard = new Guard({
   patchMatches,
 });
 function reviewMode() {
+  if (apiRunActive && apiAutoApprove) return "never";
   return reviewLevel(config);
 }
 // The answer to a question is always recognized on this computer. Without a
@@ -1185,6 +1218,9 @@ function stop(message = "") {
   closeLabelWorker();
   voice = busy = holding = false;
   apiRunActive = false;
+  apiAutoMode = false;
+  apiAutoApprove = false;
+  apiAutoRetries = 0;
   visibility?.restore();
   presence?.setToolTip("Opensky");
   globalShortcut.unregister("Escape");
@@ -1199,11 +1235,18 @@ function listeningTip() {
 }
 function finish(message, kind = "done") {
   if (guard.unverified || guard.unverifiedClick) {
-    kind = "notice";
-    // It held the rest back, because the keys would have gone somewhere else.
-    message = guard.lost
-      ? paused(tr("Paused · The target changed. Ask again."))
-      : unsure(tr);
+    if (apiAutoMode && guard.lost && apiAutoRetries < 2) {
+      kind = "paused";
+      message = paused(tr("Paused · The target changed. Ask again."));
+    } else if (apiAutoMode) {
+      guard.unverified = guard.unverifiedClick = false;
+    } else {
+      kind = "notice";
+      // It held the rest back, because the keys would have gone somewhere else.
+      message = guard.lost
+        ? paused(tr("Paused · The target changed. Ask again."))
+        : unsure(tr);
+    }
   }
   guard.reset(numbers.active);
   restPointer();
@@ -1406,6 +1449,8 @@ async function openProgram(name) {
   }
   if (process.platform === "win32" && windowsApps.includes(name))
     return openWindowsApp(name);
+  if (process.platform === "win32" && !programs[name])
+    return openOrFocusWindowsApp(name);
   const target = programs[name][mac ? 0 : 1];
   if (mac) {
     await promisify(execFile)("/usr/bin/open", ["-a", target]);
@@ -1615,7 +1660,13 @@ async function execute(steps, localOnly, resolveStep) {
     // A wait or a workflow lookup can separate the launch from the first
     // input. Check the app again once that input has its own target.
     if (physical && atApp) {
-      if (!atApp()) throw Error("Paused · The target changed. Ask again.");
+      if (!atApp()) {
+        if (apiAutoMode) {
+          await delay(350);
+        } else {
+          throw Error("Paused · The target changed. Ask again.");
+        }
+      }
       atApp = null;
     }
     const checkKeys = async () => {
@@ -1637,8 +1688,14 @@ async function execute(steps, localOnly, resolveStep) {
       if (
         process.platform === "win32" &&
         (await inFront(both, target)) !== target
-      )
-        throw Error(changed);
+      ) {
+        if (apiAutoMode) {
+          await delay(350);
+          if ((await inFront(both, target)) !== target) throw Error(changed);
+        } else {
+          throw Error(changed);
+        }
+      }
       await stays?.();
     };
     // It arrives while the target is checked, and before any question.
@@ -2466,6 +2523,9 @@ function cleanup() {
   localApi?.close();
   localApi = null;
   apiRunActive = false;
+  apiAutoMode = false;
+  apiAutoApprove = false;
+  apiAutoRetries = 0;
   numbers.clear();
   guard.reset();
   epoch++;
@@ -2638,18 +2698,34 @@ else
               model: config.models?.[p] || "",
               paused: lastEndKind === "paused",
               apiRunActive,
+              apiAutoMode,
+              apiAutoApprove,
               lastRequest: request,
               statusText: doingNow,
             };
           },
-          run: (instruction, options = {}) => {
+          focus: async (appName) => {
+            if (process.platform !== "win32")
+              throw Error("Dynamic app focus is currently Windows-only.");
+            return openOrFocusWindowsApp(appName);
+          },
+          run: async (instruction, options = {}) => {
+            if (options.targetApp && process.platform === "win32") {
+              await openOrFocusWindowsApp(options.targetApp);
+              await delay(800);
+            }
             request = instruction;
             apiRunActive = options.suppressBarFocusGuard !== false;
+            apiAutoMode = options.autoMode !== false;
+            apiAutoApprove = options.autoApprove === true;
+            apiAutoRetries = 0;
             return run(instruction);
           },
           resume: () => {
             if (!request) return false;
             apiRunActive = true;
+            apiAutoMode = true;
+            apiAutoRetries = 0;
             return resumePrevious("carry");
           },
           stop: () => {

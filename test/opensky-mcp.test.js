@@ -69,6 +69,7 @@ test("opensky-mcp.mjs exposes tools and relays calls to local API", async () => 
       run: async (instruction) => {
         setTimeout(() => api.notifyEnd("done", `Ran: ${instruction}`), 15);
       },
+      focus: async (app) => `focused:${app}`,
       resume: async () => false,
       stop: async () => {},
       screenshot: async () => FAKE_PNG,
@@ -91,6 +92,7 @@ test("opensky-mcp.mjs exposes tools and relays calls to local API", async () => 
     assert.deepEqual(names, [
       "opensky_status",
       "opensky_run",
+      "opensky_focus",
       "opensky_resume",
       "opensky_stop",
       "opensky_screenshot",
@@ -110,6 +112,15 @@ test("opensky-mcp.mjs exposes tools and relays calls to local API", async () => 
     const runJson = JSON.parse(runRes.result.content[0].text);
     assert.equal(runJson.status, "done");
     assert.equal(runJson.text, "Ran: label MCP Test");
+
+    const focusRes = await mcp.send("tools/call", {
+      name: "opensky_focus",
+      arguments: { app: "Kindle" },
+    });
+    assert.equal(
+      JSON.parse(focusRes.result.content[0].text).app,
+      "focused:Kindle",
+    );
 
     const stopRes = await mcp.send("tools/call", {
       name: "opensky_stop",
