@@ -144,6 +144,13 @@ public static class WinFocus {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 }
 "@
 $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
@@ -152,10 +159,26 @@ $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
     $_.ProcessName.ToLower().Contains($target) -or
     $_.MainWindowTitle.ToLower().Contains($target)
   )
-} | Select-Object -First 1
+} | Sort-Object @{ Expression = { [WinFocus]::IsWindowVisible($_.MainWindowHandle) }; Descending = $true }, @{ Expression = { $_.ProcessName.ToLower() -eq $target }; Descending = $true } | Select-Object -First 1
 if ($procs) {
   $h = $procs.MainWindowHandle
   if ([WinFocus]::IsIconic($h)) { [void][WinFocus]::ShowWindow($h, 9) } else { [void][WinFocus]::ShowWindow($h, 5) }
+  $fg = [WinFocus]::GetForegroundWindow()
+  $curThread = [WinFocus]::GetCurrentThreadId()
+  $fgThread = if ($fg -ne [IntPtr]::Zero) { [WinFocus]::GetWindowThreadProcessId($fg, [IntPtr]::Zero) } else { 0 }
+  $attached = $false
+  try {
+    if ($fgThread -ne 0 -and $fgThread -ne $curThread) {
+      $attached = [WinFocus]::AttachThreadInput($curThread, $fgThread, $true)
+    }
+    [void][WinFocus]::BringWindowToTop($h)
+    [void][WinFocus]::SetForegroundWindow($h)
+  } finally {
+    if ($attached) { [void][WinFocus]::AttachThreadInput($curThread, $fgThread, $false) }
+  }
+  $swpFlags = 0x0043 # SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+  [void][WinFocus]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, $swpFlags)
+  [void][WinFocus]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, $swpFlags)
   [void][WinFocus]::SetForegroundWindow($h)
   Write-Output ("FOCUSED:" + $procs.ProcessName)
   exit 0
