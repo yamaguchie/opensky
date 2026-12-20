@@ -97,6 +97,7 @@ const {
 const { Pointer, Unseen } = require("./pointer");
 const { Guard, needsReview, needsFocus } = require("./controls/guard");
 const { Answer } = require("./controls/answer");
+const { createLocalApi } = require("./local-api");
 const {
   frontApp,
   frontWindow,
@@ -130,6 +131,9 @@ const { language, translate } = require("./i18n");
 let locale = "en";
 const tr = (text, values) => translate(locale, text, values);
 let visibility;
+let localApi = null;
+let apiRunActive = false;
+let lastEndKind = "";
 const provider = () =>
   config.provider || availableKey(config, providerEnv) || "chatgpt";
 let auth;
@@ -243,6 +247,9 @@ const status = (text) => {
 };
 // Show how a request ended: “done”, “reply”, “paused”, “missed” or “notice”.
 function end(kind, data) {
+  apiRunActive = false;
+  lastEndKind = kind;
+  localApi?.notifyEnd(kind, data);
   ui("end", {
     kind,
     ...(kind === "notice" ? { notice: data } : { text: data }),
@@ -1177,11 +1184,13 @@ function stop(message = "") {
   // Release the OCR pool with the session; a new one is built on demand.
   closeLabelWorker();
   voice = busy = holding = false;
+  apiRunActive = false;
   visibility?.restore();
   presence?.setToolTip("Opensky");
   globalShortcut.unregister("Escape");
   ui("reset");
   if (message) problem(message);
+  else localApi?.notifyStop();
 }
 function listeningTip() {
   return liveModels[provider()] || provider() === "minicpm"
@@ -1280,7 +1289,11 @@ function arm() {
       }
       if (id !== monitor) return;
       if (bar.isDestroyed()) return disarm();
-      if ((!ownPointer && moved(current)) || typing || bar.isFocused()) {
+      if (
+        (!ownPointer && moved(current)) ||
+        typing ||
+        (!apiRunActive && bar.isFocused())
+      ) {
         // A local lookup can still be waiting before a client exists.
         if (live) live.interrupt();
         else cancel();
@@ -1542,7 +1555,7 @@ async function execute(steps, localOnly, resolveStep) {
     if (token !== epoch) throw Error("Cancelled");
     if (
       tookMouse(last, current) ||
-      bar.isFocused() ||
+      (!apiRunActive && bar.isFocused()) ||
       (driver.typing() && !background && (physical || !guard.concurrent))
     )
       throw Error("Paused · You took control");
@@ -2315,14 +2328,7 @@ ipcMain.on("next", (event, act, updateRequest) => {
   if (act !== "retry" && act !== "carry") return;
   // A live conversation has no words to repeat.
   if (!request) return ui("listen");
-  const local =
-    shortcuts.match(request, config.language) || isWorkflow(request);
-  run(
-    act === "retry" || local
-      ? request
-      : "Carry on with this request. Part of it may already be done, so look at the screen first: " +
-          request,
-  );
+  resumePrevious(act);
 });
 async function run(input) {
   acted = false;
@@ -2444,7 +2450,22 @@ function windowFor(file, options) {
   win.loadFile(path.join(__dirname, file + ".html"));
   return win;
 }
+function resumePrevious(act = "carry") {
+  if (!request) return false;
+  const local =
+    shortcuts.match(request, config.language) || isWorkflow(request);
+  run(
+    act === "retry" || local
+      ? request
+      : "Carry on with this request. Part of it may already be done, so look at the screen first: " +
+          request,
+  );
+  return true;
+}
 function cleanup() {
+  localApi?.close();
+  localApi = null;
+  apiRunActive = false;
   numbers.clear();
   guard.reset();
   epoch++;
@@ -2603,6 +2624,64 @@ else
       });
     presence = new Presence({ state: presenceState, choose, open: show, tr });
     applyPresence();
+    if (!waylandOnly && process.env.OPENSKY_API_DISABLED !== "1") {
+      localApi = createLocalApi({
+        userDataPath: app.getPath("userData"),
+        version: app.getVersion(),
+        handlers: {
+          status: () => {
+            const p = provider();
+            return {
+              busy,
+              voice,
+              provider: p,
+              model: config.models?.[p] || "",
+              paused: lastEndKind === "paused",
+              apiRunActive,
+              lastRequest: request,
+              statusText: doingNow,
+            };
+          },
+          run: (instruction, options = {}) => {
+            request = instruction;
+            apiRunActive = options.suppressBarFocusGuard !== false;
+            return run(instruction);
+          },
+          resume: () => {
+            if (!request) return false;
+            apiRunActive = true;
+            return resumePrevious("carry");
+          },
+          stop: () => {
+            stop();
+          },
+          screenshot: async () => {
+            const display = primary();
+            const scale = display.scaleFactor || 1;
+            const size = {
+              width: Math.max(1, Math.round(display.bounds.width * scale)),
+              height: Math.max(1, Math.round(display.bounds.height * scale)),
+            };
+            const sources = await desktopCapturer.getSources({
+              types: ["screen"],
+              thumbnailSize: size,
+            });
+            const match =
+              sources.find((s) => s.display_id === String(display.id)) ||
+              sources[0];
+            return match ? match.thumbnail.toPNG() : null;
+          },
+        },
+      });
+      localApi
+        .start()
+        .then(({ port }) => {
+          console.log(`Opensky local API listening on http://127.0.0.1:${port}`);
+        })
+        .catch((err) => {
+          console.warn("Could not start Opensky local API:", err.message);
+        });
+    }
     if (!waylandOnly) updates.schedule(config.automaticUpdates);
     // macOS activates the app on its first launch. That must not reveal a
     // login start; a later Dock click still opens the bar.
