@@ -1,0 +1,34 @@
+name: Check cold Chromium fixtures
+on:
+  push:
+    branches: [test/browser-paint-097]
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+      - run: |
+          node scripts/check-lockfile.js
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Test 30 independent starts
+        shell: bash
+        run: |
+          failures=0
+          for pass in $(seq 1 30); do
+            echo "Start $pass"
+            if ! xvfb-run -a npm run smoke:browser > "$RUNNER_TEMP/test.log" 2>&1; then
+              failures=$((failures+1))
+              tail -40 "$RUNNER_TEMP/test.log"
+            fi
+          done
+          echo "$failures failed of 30"
+          test "$failures" -eq 0

@@ -11,6 +11,7 @@ class BrowserError extends Error {
   }
 }
 function fail(code) {
+  if (code === "changed") console.trace("Precondition", code);
   throw new BrowserError(code);
 }
 
@@ -241,8 +242,10 @@ function createBrowser(electron) {
     try {
       return await run(controller, wait);
     } catch (error) {
+      if (controller.signal.aborted) console.trace("Operation stopped", controller.signal.reason);
       if (controller.signal.aborted) throw controller.signal.reason;
       if (error instanceof BrowserError) throw error;
+      console.error("Chromium fixture exception", error.name, error.message, error.stack);
       fail(code);
     } finally {
       clearTimeout(timeout);
